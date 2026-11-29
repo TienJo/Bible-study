@@ -8,6 +8,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Google Identity Services -->
   <script src="https://accounts.google.com/gsi/client" async defer onload="onGsiScriptLoaded()"></script>
+  <!-- OpenCC 簡轉繁庫 (確保新譯本等所有中文譯本皆呈現標準繁體中文) -->
+  <script src="https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/cn2t.js"></script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
   <style>
@@ -877,6 +879,27 @@
     let selectedVerses = new Set();
     let currentModalVerse = null;
 
+    // 譯本快取與請求序號防護，避免切換譯本時另一側語言消失或被舊請求覆蓋
+    const chapterCache = new Map();
+    let currentLoadRequestId = 0;
+
+    // 簡體轉繁體轉換器初始化 (Taiwan/HK 標準繁體)
+    let s2tConverter = null;
+    function toTraditionalChinese(text) {
+      if (!text) return "";
+      try {
+        if (!s2tConverter && window.OpenCC && typeof window.OpenCC.Converter === "function") {
+          s2tConverter = window.OpenCC.Converter({ from: "cn", to: "tw" });
+        }
+        if (s2tConverter) {
+          return s2tConverter(text);
+        }
+      } catch (e) {
+        console.warn("簡轉繁轉換失敗，保留原文:", e);
+      }
+      return text;
+    }
+
     /* ========================================================
        3. 初始化載入
        ======================================================== */
@@ -1355,6 +1378,7 @@
     }
 
     async function loadBilingualChapter(bookIndex, chapter) {
+      const requestId = ++currentLoadRequestId;
       const book = BIBLE_BOOKS[bookIndex];
       const zhRef = `${book.zh} 第 ${chapter} 章`;
       const enRef = `${book.en.toUpperCase()} ${chapter}`;
@@ -1377,39 +1401,67 @@
       const noteInput = document.getElementById("dayNoteInput");
       noteInput.value = appData.notes[`${bookIndex}-${chapter}`] || "";
 
-      const textContainer = document.getElementById("scriptureTextContainer");
-      textContainer.innerHTML = `
-        <div class="py-24 font-mono-swiss text-xs text-zinc-400 uppercase tracking-widest text-center">
-          [LOADING CHAPTER TEXT...]
-        </div>
-      `;
-
       const zhCode = appData.zhTranslation === "CNV" ? "CNV" : "CUV";
       const enCode = appData.enTranslation === "NLV" ? "NLV" : "KJV";
       const bookId = book.id;
 
-      let zhVerses = [];
-      let enVerses = [];
+      const zhCacheKey = `zh-${zhCode}-${bookId}-${chapter}`;
+      const enCacheKey = `en-${enCode}-${bookId}-${chapter}`;
+
+      // 只有當兩邊都沒有快取時才顯示全畫面載入提示，切換單側譯本時保留畫面流暢度
+      if (!chapterCache.has(zhCacheKey) && !chapterCache.has(enCacheKey)) {
+        const textContainer = document.getElementById("scriptureTextContainer");
+        textContainer.innerHTML = `
+          <div class="py-24 font-mono-swiss text-xs text-zinc-400 uppercase tracking-widest text-center">
+            [LOADING CHAPTER TEXT...]
+          </div>
+        `;
+      }
 
       const fetchEnPromise = (async () => {
+        if (chapterCache.has(enCacheKey)) {
+          return chapterCache.get(enCacheKey);
+        }
         try {
           const data = await fetchVersesWithTimeout(`https://bolls.life/get-chapter/${enCode}/${bookId}/${chapter}/`);
-          if (Array.isArray(data)) {
-            return data.map(item => ({ verse: item.verse, text: cleanBibleText(item.text) }));
+          if (Array.isArray(data) && data.length > 0) {
+            const parsed = data.map(item => ({ verse: item.verse, text: cleanBibleText(item.text) }));
+            chapterCache.set(enCacheKey, parsed);
+            return parsed;
           }
         } catch (e) {}
-        if (enCode === "KJV") {
-          try {
-            const data2 = await fetchVersesWithTimeout(`https://bible-api.com/${encodeURIComponent(book.en)}+${chapter}?translation=kjv`);
-            if (data2.verses) return data2.verses.map(v => ({ verse: v.verse, text: cleanBibleText(v.text) }));
-          } catch (e2) {}
-        }
+
+        // 備援 1：bible-api.com
+        try {
+          const apiTrans = enCode === "NLV" ? "web" : "kjv";
+          const data2 = await fetchVersesWithTimeout(`https://bible-api.com/${encodeURIComponent(book.en)}+${chapter}?translation=${apiTrans}`);
+          if (data2 && Array.isArray(data2.verses) && data2.verses.length > 0) {
+            const parsed = data2.verses.map(v => ({ verse: v.verse, text: cleanBibleText(v.text) }));
+            chapterCache.set(enCacheKey, parsed);
+            return parsed;
+          }
+        } catch (e2) {}
+
+        // 備援 2：getbible.net KJV
+        try {
+          const data3 = await fetchVersesWithTimeout(`https://api.getbible.net/v2/kjv/${bookId}/${chapter}.json`);
+          if (data3 && Array.isArray(data3.verses) && data3.verses.length > 0) {
+            const parsed = data3.verses.map(v => ({ verse: v.verse, text: cleanBibleText(v.text) }));
+            chapterCache.set(enCacheKey, parsed);
+            return parsed;
+          }
+        } catch (e3) {}
+
         return [];
       })();
 
       const fetchZhPromise = (async () => {
-        // 優先嘗試選擇的中文譯本 (CUV 或 CNV)，若 CNV 連線異常則自動嘗試備援庫
-        const bollsTargets = zhCode === "CNV" ? ["CNV", "CUV"] : ["CUV", "CUVS"];
+        if (chapterCache.has(zhCacheKey)) {
+          return chapterCache.get(zhCacheKey);
+        }
+
+        // 若選擇新譯本，優先抓取 CNV，並透過 OpenCC 自動轉為繁體中文
+        const bollsTargets = zhCode === "CNV" ? ["CNV", "CUV"] : ["CUV"];
         for (const code of bollsTargets) {
           try {
             const data = await fetchVersesWithTimeout(`https://bolls.life/get-chapter/${code}/${bookId}/${chapter}/`);
@@ -1417,7 +1469,15 @@
               if (zhCode === "CNV" && code !== "CNV") {
                 showToast("新譯本 API 暫時無法連線，已自動切換為和合本");
               }
-              return data.map(item => ({ verse: item.verse, text: cleanBibleText(item.text) }));
+              const parsed = data.map(item => ({
+                verse: item.verse,
+                text: toTraditionalChinese(cleanBibleText(item.text))
+              }));
+              // 只有在真正抓到對應譯本時才寫入該譯本的快取
+              if (code === zhCode) {
+                chapterCache.set(zhCacheKey, parsed);
+              }
+              return parsed;
             }
           } catch (e) {}
         }
@@ -1427,27 +1487,53 @@
           const dataGetBible = await fetchVersesWithTimeout(`https://api.getbible.net/v2/cus/${bookId}/${chapter}.json`);
           if (dataGetBible && Array.isArray(dataGetBible.verses) && dataGetBible.verses.length > 0) {
             if (zhCode === "CNV") showToast("已透過備援線路載入繁體中文經文");
-            return dataGetBible.verses.map(v => ({ verse: v.verse, text: cleanBibleText(v.text) }));
+            const parsed = dataGetBible.verses.map(v => ({
+              verse: v.verse,
+              text: toTraditionalChinese(cleanBibleText(v.text))
+            }));
+            if (zhCode === "CUV") chapterCache.set(zhCacheKey, parsed);
+            return parsed;
           }
         } catch (e) {}
 
         // 備援 2：bible-api.com
         try {
           const data2 = await fetchVersesWithTimeout(`https://bible-api.com/${encodeURIComponent(book.en)}+${chapter}?translation=cuv`);
-          if (data2.verses && data2.verses.length > 0) {
-            return data2.verses.map(v => ({ verse: v.verse, text: cleanBibleText(v.text) }));
+          if (data2 && Array.isArray(data2.verses) && data2.verses.length > 0) {
+            const parsed = data2.verses.map(v => ({
+              verse: v.verse,
+              text: toTraditionalChinese(cleanBibleText(v.text))
+            }));
+            if (zhCode === "CUV") chapterCache.set(zhCacheKey, parsed);
+            return parsed;
           }
         } catch (e2) {}
         return [];
       })();
 
       const [fetchedEn, fetchedZh] = await Promise.all([fetchEnPromise, fetchZhPromise]);
-      enVerses = fetchedEn;
-      zhVerses = fetchedZh;
 
-      const maxVerseCount = Math.max(zhVerses.length, enVerses.length);
+      // 若使用者在此期間已切換至其他章節或譯本，忽略此過期請求，防止覆蓋畫面
+      if (requestId !== currentLoadRequestId) return;
+
+      // 若某一側 API 偶發回傳空陣列，但畫面上已有同一章節的既有經文，則保留既有文字不清空
+      const isSameChapterRendered = currentVersesData.length > 0 &&
+        currentVersesData[0]._bookId === bookId &&
+        currentVersesData[0]._chapter === chapter;
+
+      const zhMap = new Map(fetchedZh.map(v => [v.verse, v.text]));
+      const enMap = new Map(fetchedEn.map(v => [v.verse, v.text]));
+
+      if (zhMap.size === 0 && isSameChapterRendered) {
+        currentVersesData.forEach(item => { if (item.zhText) zhMap.set(item.verse, item.zhText); });
+      }
+      if (enMap.size === 0 && isSameChapterRendered) {
+        currentVersesData.forEach(item => { if (item.enText) enMap.set(item.verse, item.enText); });
+      }
+
+      const maxVerseCount = Math.max(zhMap.size, enMap.size);
       if (maxVerseCount === 0) {
-        textContainer.innerHTML = `
+        document.getElementById("scriptureTextContainer").innerHTML = `
           <div class="py-12 text-xs font-mono-swiss text-zinc-500 uppercase">
             [API TEMPORARILY OFFLINE. PLEASE RETRY OR SWITCH CHAPTERS.]
           </div>
@@ -1456,11 +1542,10 @@
       }
 
       currentVersesData = [];
-      const zhMap = new Map(zhVerses.map(v => [v.verse, v.text]));
-      const enMap = new Map(enVerses.map(v => [v.verse, v.text]));
-
       for (let v = 1; v <= maxVerseCount; v++) {
         currentVersesData.push({
+          _bookId: bookId,
+          _chapter: chapter,
           verse: v,
           zhText: zhMap.get(v) || "",
           enText: enMap.get(v) || ""
