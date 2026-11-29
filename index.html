@@ -233,7 +233,16 @@
         <!-- Controls: View Mode, Translation, Size -->
         <div class="flex items-center space-x-6 text-zinc-500">
           
-          <!-- Translation -->
+          <!-- 中文譯本切換 -->
+          <div class="flex items-center space-x-1.5">
+            <span class="text-zinc-400">中:</span>
+            <select id="zhTranslationSelect" onchange="onZhTranslationChange()" class="bg-transparent font-bold text-black focus:outline-none cursor-pointer">
+              <option value="CUV">和合本 (CUV)</option>
+              <option value="CNV">新譯本 (CNV)</option>
+            </select>
+          </div>
+
+          <!-- 英文譯本切換 -->
           <div class="flex items-center space-x-1.5">
             <span class="text-zinc-400">EN:</span>
             <select id="enTranslationSelect" onchange="onEnTranslationChange()" class="bg-transparent font-bold text-black focus:outline-none cursor-pointer">
@@ -845,6 +854,7 @@
       version: "6.0",
       currentBookIndex: 42, // 約翰福音
       currentChapter: 14,
+      zhTranslation: "CUV",
       enTranslation: "KJV",
       viewMode: "interlinear",
       randomScope: "all",
@@ -953,6 +963,7 @@
         localStorage.setItem(CONFIG_KEY, JSON.stringify({ clientId: DEFAULT_CLIENT_ID }));
       }
       document.getElementById("clientIdInput").value = activeClientId;
+      document.getElementById("zhTranslationSelect").value = appData.zhTranslation || "CUV";
       document.getElementById("enTranslationSelect").value = appData.enTranslation || "KJV";
       setViewMode(appData.viewMode || "interlinear", false);
       setRandomScope(appData.randomScope || "all", false);
@@ -1169,6 +1180,12 @@
       }
     }
 
+    function onZhTranslationChange() {
+      appData.zhTranslation = document.getElementById("zhTranslationSelect").value;
+      saveLocalData();
+      loadBilingualChapter(appData.currentBookIndex, appData.currentChapter);
+    }
+
     function onEnTranslationChange() {
       appData.enTranslation = document.getElementById("enTranslationSelect").value;
       saveLocalData();
@@ -1367,6 +1384,7 @@
         </div>
       `;
 
+      const zhCode = appData.zhTranslation === "CNV" ? "CNV" : "CUV";
       const enCode = appData.enTranslation === "NLV" ? "NLV" : "KJV";
       const bookId = book.id;
 
@@ -1390,12 +1408,30 @@
       })();
 
       const fetchZhPromise = (async () => {
+        // 優先嘗試選擇的中文譯本 (CUV 或 CNV)，若 CNV 連線異常則自動嘗試備援庫
+        const bollsTargets = zhCode === "CNV" ? ["CNV", "CUV"] : ["CUV", "CUVS"];
+        for (const code of bollsTargets) {
+          try {
+            const data = await fetchVersesWithTimeout(`https://bolls.life/get-chapter/${code}/${bookId}/${chapter}/`);
+            if (Array.isArray(data) && data.length > 0) {
+              if (zhCode === "CNV" && code !== "CNV") {
+                showToast("新譯本 API 暫時無法連線，已自動切換為和合本");
+              }
+              return data.map(item => ({ verse: item.verse, text: cleanBibleText(item.text) }));
+            }
+          } catch (e) {}
+        }
+
+        // 備援 1：getbible.net 繁體和合本 API
         try {
-          const data = await fetchVersesWithTimeout(`https://bolls.life/get-chapter/CUV/${bookId}/${chapter}/`);
-          if (Array.isArray(data) && data.length > 0) {
-            return data.map(item => ({ verse: item.verse, text: cleanBibleText(item.text) }));
+          const dataGetBible = await fetchVersesWithTimeout(`https://api.getbible.net/v2/cus/${bookId}/${chapter}.json`);
+          if (dataGetBible && Array.isArray(dataGetBible.verses) && dataGetBible.verses.length > 0) {
+            if (zhCode === "CNV") showToast("已透過備援線路載入繁體中文經文");
+            return dataGetBible.verses.map(v => ({ verse: v.verse, text: cleanBibleText(v.text) }));
           }
         } catch (e) {}
+
+        // 備援 2：bible-api.com
         try {
           const data2 = await fetchVersesWithTimeout(`https://bible-api.com/${encodeURIComponent(book.en)}+${chapter}?translation=cuv`);
           if (data2.verses && data2.verses.length > 0) {
@@ -1451,10 +1487,14 @@
         const wrapper = document.createElement("div");
         wrapper.className = "w-full space-y-1";
 
+        const zhHeaderLabel = appData.zhTranslation === "CNV"
+          ? "(TRADITIONAL CHINESE · 聖經新譯本)"
+          : "(TRADITIONAL CHINESE · 新標點和合本)";
+
         const headerRow = document.createElement("div");
         headerRow.className = "grid grid-cols-1 md:grid-cols-2 gap-x-8 lg:gap-x-12 pb-4 select-none text-[11px] font-mono-swiss text-zinc-400 uppercase tracking-widest";
         headerRow.innerHTML = `
-          <div>(TRADITIONAL CHINESE · 新標點和合本)</div>
+          <div>${zhHeaderLabel}</div>
           <div class="hidden md:block">(${appData.enTranslation} · ENGLISH)</div>
         `;
         wrapper.appendChild(headerRow);
