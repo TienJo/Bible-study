@@ -6,7 +6,16 @@
   <title>靜沐靈光 · DEVOTIONAL BIBLE</title>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Google Identity Services -->
+  <!-- Google Identity Services (預先宣告 onload 鉤子避免非同步腳本提前完成時拋出未定義錯誤) -->
+  <script>
+    window._gsiScriptLoaded = false;
+    window.onGsiScriptLoaded = function () {
+      window._gsiScriptLoaded = true;
+      if (typeof window.handleGsiReady === "function") {
+        window.handleGsiReady();
+      }
+    };
+  </script>
   <script src="https://accounts.google.com/gsi/client" async defer onload="onGsiScriptLoaded()"></script>
   <!-- OpenCC 簡轉繁庫 (確保新譯本等所有中文譯本皆呈現標準繁體中文) -->
   <script src="https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/cn2t.js"></script>
@@ -125,7 +134,7 @@
       </button>
 
       <!-- Auth Settings -->
-      <button onclick="handleCloudButtonClick()" id="cloudNavBtn" class="hover:underline text-zinc-600 uppercase" title="點擊一鍵連線或管理雲端設定">
+      <button onclick="handleCloudButtonClick()" id="cloudNavBtn" class="hover:underline text-zinc-600 uppercase" title="點擊管理雲端帳號或同步狀態">
         [CLOUD]
       </button>
     </div>
@@ -550,12 +559,12 @@
     </div>
   </div>
 
-  <!-- Modal: Google Client ID Connection Settings -->
+  <!-- Modal: Google Client ID & Persistent Login Settings -->
   <div id="authModal" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 hidden">
     <div class="bg-white max-w-md w-full p-8 shadow-2xl space-y-5">
       <div class="flex items-center justify-between border-b border-black pb-3">
         <div class="text-xs font-mono-swiss uppercase tracking-widest text-zinc-500">
-          (GOOGLE DRIVE BYOS)
+          (PERSISTENT CLOUD SESSION)
         </div>
         <button onclick="closeAuthModal()" class="text-black font-bold text-sm">
           ✕
@@ -565,6 +574,15 @@
       <div class="space-y-4 text-xs font-mono-swiss">
         <div id="authStatusBanner" class="p-3 bg-[#f2f2f0] text-zinc-800 font-bold">
           狀態：尚未連線 (本地儲存模式)
+        </div>
+
+        <!-- 已記憶的 Google 帳號卡片 -->
+        <div id="rememberedAccountCard" class="p-3 bg-[#f2f2f0] flex items-center justify-between hidden">
+          <div class="space-y-0.5">
+            <div class="text-[10px] text-zinc-400 uppercase">REMEMBERED ACCOUNT (免選帳號自動續約)</div>
+            <div id="rememberedAccountEmail" class="font-bold text-black">user@gmail.com</div>
+          </div>
+          <span id="tokenActiveTag" class="px-2 py-0.5 bg-black text-white text-[10px]">ACTIVE</span>
         </div>
 
         <div>
@@ -577,19 +595,32 @@
           />
         </div>
 
-        <div class="p-3 bg-[#f2f2f0] text-zinc-600 leading-relaxed text-[11px]">
-          系統已啟用無感續約與 Token 快取。首次授權後，未來開啟或重整頁面將自動連線至您的 Google Drive AppData，無需每次重複驗證。
+        <div class="p-3 bg-[#f2f2f0] text-zinc-600 leading-relaxed text-[11px] font-sans space-y-1.5">
+          <p class="font-bold text-black">免重複驗證機制已啟用：</p>
+          <p>1. 系統已綁定您的帳號識別（login_hint），有效期內重整秒連，過期時會在背景或您點擊頁面時自動無感續約，跳過選擇帳號與授權畫面。</p>
+          <p class="text-zinc-500">💡 若自建 Client ID 仍出現 Google「未驗證應用程式」警告，請至 Google Cloud Console 的「OAuth 同意畫面」點擊「發布應用程式」即可永久消除該提示。</p>
         </div>
 
-        <div class="pt-2 space-y-2">
-          <button onclick="saveAndSignInGoogle(false)" class="w-full py-3 bg-black text-white uppercase tracking-wider hover:bg-zinc-800 transition">
-            QUICK CONNECT (免重複授權)
+        <div class="pt-1 space-y-2">
+          <button onclick="handleModalPrimaryAction()" id="modalPrimaryAuthBtn" class="w-full py-3 bg-black text-white uppercase tracking-wider hover:bg-zinc-800 transition">
+            QUICK CONNECT (一鍵免重複驗證連線)
           </button>
-          <button onclick="saveAndSignInGoogle(true)" class="w-full py-2 border border-zinc-300 text-zinc-600 hover:text-black uppercase text-[11px] transition">
-            SWITCH ACCOUNT (切換帳號)
+
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="exportLocalBackup()" class="py-2 bg-[#f2f2f0] text-zinc-700 hover:bg-zinc-200 uppercase text-[11px] transition">
+              EXPORT BACKUP
+            </button>
+            <label class="py-2 bg-[#f2f2f0] text-zinc-700 hover:bg-zinc-200 uppercase text-[11px] transition text-center cursor-pointer">
+              IMPORT BACKUP
+              <input type="file" accept=".json" onchange="importLocalBackup(event)" class="hidden">
+            </label>
+          </div>
+
+          <button onclick="saveAndSignInGoogle(true, false)" class="w-full py-2 border border-zinc-300 text-zinc-600 hover:text-black uppercase text-[11px] transition">
+            SWITCH GOOGLE ACCOUNT (切換其他帳號)
           </button>
           <button id="disconnectBtn" onclick="disconnectGoogle()" class="w-full py-2 text-red-600 hover:underline uppercase text-[11px] hidden">
-            DISCONNECT
+            SIGN OUT & FORGET ACCOUNT (登出並清除記憶)
           </button>
         </div>
       </div>
@@ -850,10 +881,13 @@
     const DEFAULT_CLIENT_ID = "865993916714-o0h883itsqd3lvgbatmkgqrqqhbrmuhf.apps.googleusercontent.com";
     const STORAGE_KEY = "devotional_bible_app_motto_v1";
     const CONFIG_KEY = "devotional_google_config";
-    const TOKEN_CACHE_KEY = "devotional_google_token_cache"; // 新增：Token 快取鍵值
+    const TOKEN_CACHE_KEY = "devotional_google_token_cache";
+    const USER_PROFILE_KEY = "devotional_google_user_profile";
+    const EVER_CONNECTED_KEY = "devotional_google_ever_connected";
 
     let appData = {
-      version: "6.0",
+      version: "6.1",
+      lastModified: 0,
       currentBookIndex: 42, // 約翰福音
       currentChapter: 14,
       zhTranslation: "CUV",
@@ -879,7 +913,14 @@
     let selectedVerses = new Set();
     let currentModalVerse = null;
 
-    // 譯本快取與請求序號防護，避免切換譯本時另一側語言消失或被舊請求覆蓋
+    // 持續登入狀態管理變數
+    let rememberedUser = null;        // { email, name, sub }
+    let tokenRefreshTimer = null;     // 到期前自動背景續約計時器
+    let isSilentAuthAttempt = false;  // 標記目前是否為背景靜默續約
+    let pendingCloudUpload = false;   // 標記本地是否有尚未上傳至雲端的變更
+    let gestureReconnectArmed = false;
+
+    // 譯本快取與請求序號防護
     const chapterCache = new Map();
     let currentLoadRequestId = 0;
 
@@ -906,6 +947,7 @@
     window.addEventListener("DOMContentLoaded", () => {
       lucide.createIcons();
       loadLocalData();
+      loadRememberedUser();
       initManualSelects();
       renderHistoryList();
       renderBookmarksList('all');
@@ -914,19 +956,49 @@
       const startupSelection = pickRandomUnreadChapter();
       selectBookAndChapter(startupSelection.bookIndex, startupSelection.chapter, false);
 
-      // 嘗試還原快取的 Token，實現重整免重複登入
-      restoreCachedToken();
+      // 還原本地快取的 Token，實現重整秒連免驗證
+      const hasValidCachedToken = restoreCachedToken();
+      if (!hasValidCachedToken && isUserRemembered()) {
+        // Token 已過期但帳號已記憶：更新 UI 顯示記憶中狀態，並掛載使用者互動無感續約
+        updateAuthUIState();
+        armUserGestureReconnect();
+      }
+
       if (window.google) {
         initGoogleTokenClient();
+        if (!hasValidCachedToken && isUserRemembered()) {
+          attemptSilentTokenRefresh();
+        }
+      } else if (window._gsiScriptLoaded) {
+        window.handleGsiReady();
       }
+
+      // 監聽分頁切換回來：若放太久 Token 過期，立即自動續約
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && isUserRemembered()) {
+          const cached = getValidCachedToken();
+          if (!cached) {
+            accessToken = null;
+            updateAuthUIState();
+            armUserGestureReconnect();
+            attemptSilentTokenRefresh();
+          }
+        }
+      });
     });
+
+    window.handleGsiReady = function () {
+      if (!window.google) return;
+      initGoogleTokenClient();
+      if (!accessToken && isUserRemembered()) {
+        attemptSilentTokenRefresh();
+      }
+    };
 
     function onGsiScriptLoaded() {
       initGoogleTokenClient();
-      // 如果曾經連過線但 Token 已過期，嘗試背景靜默續約 (無彈窗)
-      const wasConnected = localStorage.getItem("devotional_google_ever_connected") === "true";
-      if (!accessToken && wasConnected && tokenClient) {
-        tokenClient.requestAccessToken({ prompt: "" });
+      if (!accessToken && isUserRemembered()) {
+        attemptSilentTokenRefresh();
       }
     }
 
@@ -992,10 +1064,16 @@
       setRandomScope(appData.randomScope || "all", false);
     }
 
-    function saveLocalData() {
+    function saveLocalData(isCloudMerge = false) {
+      if (!isCloudMerge) {
+        appData.lastModified = Date.now();
+        pendingCloudUpload = true;
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
       updateAllProgressUI();
-      scheduleAutoCloudSync();
+      if (!isCloudMerge) {
+        scheduleAutoCloudSync();
+      }
     }
 
     /* ========================================================
@@ -1408,7 +1486,6 @@
       const zhCacheKey = `zh-${zhCode}-${bookId}-${chapter}`;
       const enCacheKey = `en-${enCode}-${bookId}-${chapter}`;
 
-      // 只有當兩邊都沒有快取時才顯示全畫面載入提示，切換單側譯本時保留畫面流暢度
       if (!chapterCache.has(zhCacheKey) && !chapterCache.has(enCacheKey)) {
         const textContainer = document.getElementById("scriptureTextContainer");
         textContainer.innerHTML = `
@@ -1431,7 +1508,6 @@
           }
         } catch (e) {}
 
-        // 備援 1：bible-api.com
         try {
           const apiTrans = enCode === "NLV" ? "web" : "kjv";
           const data2 = await fetchVersesWithTimeout(`https://bible-api.com/${encodeURIComponent(book.en)}+${chapter}?translation=${apiTrans}`);
@@ -1442,7 +1518,6 @@
           }
         } catch (e2) {}
 
-        // 備援 2：getbible.net KJV
         try {
           const data3 = await fetchVersesWithTimeout(`https://api.getbible.net/v2/kjv/${bookId}/${chapter}.json`);
           if (data3 && Array.isArray(data3.verses) && data3.verses.length > 0) {
@@ -1460,7 +1535,6 @@
           return chapterCache.get(zhCacheKey);
         }
 
-        // 若選擇新譯本，優先抓取 CNV，並透過 OpenCC 自動轉為繁體中文
         const bollsTargets = zhCode === "CNV" ? ["CNV", "CUV"] : ["CUV"];
         for (const code of bollsTargets) {
           try {
@@ -1473,7 +1547,6 @@
                 verse: item.verse,
                 text: toTraditionalChinese(cleanBibleText(item.text))
               }));
-              // 只有在真正抓到對應譯本時才寫入該譯本的快取
               if (code === zhCode) {
                 chapterCache.set(zhCacheKey, parsed);
               }
@@ -1482,7 +1555,6 @@
           } catch (e) {}
         }
 
-        // 備援 1：getbible.net 繁體和合本 API
         try {
           const dataGetBible = await fetchVersesWithTimeout(`https://api.getbible.net/v2/cus/${bookId}/${chapter}.json`);
           if (dataGetBible && Array.isArray(dataGetBible.verses) && dataGetBible.verses.length > 0) {
@@ -1496,7 +1568,6 @@
           }
         } catch (e) {}
 
-        // 備援 2：bible-api.com
         try {
           const data2 = await fetchVersesWithTimeout(`https://bible-api.com/${encodeURIComponent(book.en)}+${chapter}?translation=cuv`);
           if (data2 && Array.isArray(data2.verses) && data2.verses.length > 0) {
@@ -1513,10 +1584,8 @@
 
       const [fetchedEn, fetchedZh] = await Promise.all([fetchEnPromise, fetchZhPromise]);
 
-      // 若使用者在此期間已切換至其他章節或譯本，忽略此過期請求，防止覆蓋畫面
       if (requestId !== currentLoadRequestId) return;
 
-      // 若某一側 API 偶發回傳空陣列，但畫面上已有同一章節的既有經文，則保留既有文字不清空
       const isSameChapterRendered = currentVersesData.length > 0 &&
         currentVersesData[0]._bookId === bookId &&
         currentVersesData[0]._chapter === chapter;
@@ -1979,22 +2048,58 @@
     }
 
     /* ========================================================
-       8. Google Drive 同步 (GIS + 本地快取免重複驗證)
+       8. Google Drive 持續登入與無感續約系統
        ======================================================== */
     const DRIVE_FILE_NAME = "devotional_bible_data.json";
+    const OAUTH_SCOPES = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
 
-    // 智慧點擊處理：如果曾經設定過且尚未連線，直接觸發一鍵快速授權，不跳繁瑣設定視窗
+    function loadRememberedUser() {
+      try {
+        const raw = localStorage.getItem(USER_PROFILE_KEY);
+        if (raw) rememberedUser = JSON.parse(raw);
+      } catch (e) {
+        rememberedUser = null;
+      }
+    }
+
+    function isUserRemembered() {
+      return localStorage.getItem(EVER_CONNECTED_KEY) === "true" || Boolean(rememberedUser && rememberedUser.email);
+    }
+
+    function getValidCachedToken() {
+      const cached = localStorage.getItem(TOKEN_CACHE_KEY);
+      if (!cached) return null;
+      try {
+        const parsed = JSON.parse(cached);
+        if (parsed.token && parsed.expiry > Date.now()) {
+          return parsed;
+        }
+      } catch (e) {}
+      return null;
+    }
+
     function handleCloudButtonClick() {
-      const everConnected = localStorage.getItem("devotional_google_ever_connected") === "true";
-      if (!accessToken && everConnected) {
-        showToast("正在為您快速連線 Google Drive...");
-        saveAndSignInGoogle(false);
+      // 若帳號已記憶但 Token 剛好過期，點擊右上角按鈕直接以真實點擊手勢無感秒連（不需開啟設定視窗）
+      if (!accessToken && isUserRemembered()) {
+        showToast("正在無感續約您的 Google 帳號...");
+        saveAndSignInGoogle(false, false);
+        return;
+      }
+      openAuthModal();
+    }
+
+    function handleModalPrimaryAction() {
+      if (accessToken) {
+        uploadDataToGoogleDrive();
+        closeAuthModal();
+        showToast("已立即同步至 Google Drive");
       } else {
-        openAuthModal();
+        saveAndSignInGoogle(false, false);
       }
     }
 
     function openAuthModal() {
+      updateAuthUIState();
       document.getElementById("authModal").classList.remove("hidden");
     }
 
@@ -2002,56 +2107,125 @@
       document.getElementById("authModal").classList.add("hidden");
     }
 
-    function updateAuthUIState(isConnected) {
+    function updateAuthUIState() {
       const syncText = document.getElementById("syncText");
       const cloudBtn = document.getElementById("cloudNavBtn");
       const disconnectBtn = document.getElementById("disconnectBtn");
       const statusBanner = document.getElementById("authStatusBanner");
+      const accountCard = document.getElementById("rememberedAccountCard");
+      const accountEmailEl = document.getElementById("rememberedAccountEmail");
+      const tokenActiveTag = document.getElementById("tokenActiveTag");
+      const primaryBtn = document.getElementById("modalPrimaryAuthBtn");
 
-      if (isConnected) {
+      const hasRemembered = isUserRemembered();
+      const shortAccountName = rememberedUser && rememberedUser.email
+        ? rememberedUser.email.split("@")[0].toUpperCase()
+        : "";
+
+      if (accessToken) {
         syncText.innerText = "GOOGLE DRIVE SYNCED";
-        cloudBtn.innerText = "[CLOUD ●]";
-        cloudBtn.classList.add("text-green-600", "font-bold");
+        cloudBtn.innerText = shortAccountName ? `[CLOUD ● ${shortAccountName}]` : "[CLOUD ●]";
+        cloudBtn.className = "hover:underline text-green-600 font-bold uppercase";
+        cloudBtn.title = `已持續登入 (${rememberedUser?.email || "Google Drive"})，自動同步中`;
         disconnectBtn.classList.remove("hidden");
-        statusBanner.innerText = "狀態：已連線至 Google Drive (自動背景同步中)";
+        statusBanner.innerText = "狀態：已持續登入 Google Drive (自動無感續約中)";
+        if (primaryBtn) primaryBtn.innerText = "SYNC NOW (立即同步至雲端)";
+      } else if (hasRemembered) {
+        syncText.innerText = "SESSION STANDBY (AUTO-RENEW)";
+        cloudBtn.innerText = shortAccountName ? `[CLOUD ↻ ${shortAccountName}]` : "[CLOUD ↻]";
+        cloudBtn.className = "hover:underline text-amber-600 font-bold uppercase";
+        cloudBtn.title = "已記住您的 Google 帳號，點擊頁面或此按鈕將自動無感續約";
+        disconnectBtn.classList.remove("hidden");
+        statusBanner.innerText = "狀態：已記住帳號 (下次點擊或背景自動無感續約)";
+        if (primaryBtn) primaryBtn.innerText = "ONE-CLICK RECONNECT (一鍵無感續約)";
       } else {
         syncText.innerText = "LOCAL STORAGE";
         cloudBtn.innerText = "[CLOUD]";
-        cloudBtn.classList.remove("text-green-600", "font-bold");
+        cloudBtn.className = "hover:underline text-zinc-600 uppercase";
+        cloudBtn.title = "點擊連線 Google Drive 雲端同步";
         disconnectBtn.classList.add("hidden");
         statusBanner.innerText = "狀態：尚未連線 (本地儲存模式)";
+        if (primaryBtn) primaryBtn.innerText = "CONNECT GOOGLE DRIVE (首次授權連線)";
+      }
+
+      if (accountCard && accountEmailEl && tokenActiveTag) {
+        if (rememberedUser && rememberedUser.email) {
+          accountCard.classList.remove("hidden");
+          accountEmailEl.innerText = rememberedUser.name
+            ? `${rememberedUser.name} (${rememberedUser.email})`
+            : rememberedUser.email;
+          tokenActiveTag.innerText = accessToken ? "ACTIVE" : "STANDBY";
+          tokenActiveTag.className = accessToken
+            ? "px-2 py-0.5 bg-green-600 text-white text-[10px]"
+            : "px-2 py-0.5 bg-amber-500 text-white text-[10px]";
+        } else {
+          accountCard.classList.add("hidden");
+        }
       }
     }
 
-    // 儲存 Token 到 localStorage（預設有效 3500 秒，預留緩衝）
+    // 儲存 Token 並排程在過期前 5 分鐘自動靜默續約
     function cacheGoogleToken(token, expiresInSeconds = 3600) {
       accessToken = token;
-      const expiryTime = Date.now() + (expiresInSeconds - 120) * 1000;
+      const safeDurationMs = Math.max((expiresInSeconds - 300), 120) * 1000;
+      const expiryTime = Date.now() + safeDurationMs;
       localStorage.setItem(TOKEN_CACHE_KEY, JSON.stringify({
         token: token,
         expiry: expiryTime
       }));
-      localStorage.setItem("devotional_google_ever_connected", "true");
+      localStorage.setItem(EVER_CONNECTED_KEY, "true");
+
+      // 排程到期前自動靜默續約（只要分頁開著就永遠不斷線）
+      clearTimeout(tokenRefreshTimer);
+      tokenRefreshTimer = setTimeout(() => {
+        if (isUserRemembered()) {
+          attemptSilentTokenRefresh();
+        }
+      }, safeDurationMs);
     }
 
     // 開啟網頁時檢查是否還有未過期的 Token
     function restoreCachedToken() {
-      const cached = localStorage.getItem(TOKEN_CACHE_KEY);
-      if (!cached) return false;
+      const parsed = getValidCachedToken();
+      if (!parsed) {
+        localStorage.removeItem(TOKEN_CACHE_KEY);
+        return false;
+      }
+      accessToken = parsed.token;
+      const remainingSeconds = Math.floor((parsed.expiry - Date.now()) / 1000) + 300;
+      cacheGoogleToken(parsed.token, remainingSeconds);
+      updateAuthUIState();
+      if (!rememberedUser || !rememberedUser.email) {
+        fetchAndSaveUserProfile(parsed.token);
+      }
+      loadDataFromGoogleDrive();
+      return true;
+    }
+
+    // 取得並記憶使用者 Email，作為後續免選帳號、免重複驗證的 login_hint
+    async function fetchAndSaveUserProfile(token) {
+      if (!token) return;
       try {
-        const parsed = JSON.parse(cached);
-        if (parsed.token && parsed.expiry > Date.now()) {
-          accessToken = parsed.token;
-          updateAuthUIState(true);
-          loadDataFromGoogleDrive();
-          return true;
-        } else {
-          localStorage.removeItem(TOKEN_CACHE_KEY);
+        const resp = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (resp.ok) {
+          const info = await resp.json();
+          if (info && info.email) {
+            rememberedUser = {
+              email: info.email,
+              name: info.name || "",
+              sub: info.sub || ""
+            };
+            localStorage.setItem(USER_PROFILE_KEY, JSON.stringify(rememberedUser));
+            // 重新初始化 tokenClient 以綁定最新的 hint
+            initGoogleTokenClient();
+            updateAuthUIState();
+          }
         }
       } catch (e) {
-        localStorage.removeItem(TOKEN_CACHE_KEY);
+        console.warn("取得使用者資訊略過:", e);
       }
-      return false;
     }
 
     function initGoogleTokenClient() {
@@ -2067,27 +2241,103 @@
 
       try {
         if (clientId && window.google) {
-          tokenClient = google.accounts.oauth2.initTokenClient({
+          const clientConfig = {
             client_id: clientId,
-            scope: "https://www.googleapis.com/auth/drive.appdata",
-            callback: (response) => {
+            scope: OAUTH_SCOPES,
+            callback: async (response) => {
+              const wasSilent = isSilentAuthAttempt;
+              isSilentAuthAttempt = false;
+
               if (response.error) {
-                console.warn("靜默或登入授權未完成:", response.error);
+                console.warn("授權回應:", response.error);
+                if (!wasSilent) {
+                  showToast("授權未完成，請確認是否允許彈出視窗");
+                } else if (isUserRemembered()) {
+                  armUserGestureReconnect();
+                }
                 return;
               }
+
+              gestureReconnectArmed = false;
               cacheGoogleToken(response.access_token, response.expires_in || 3600);
-              updateAuthUIState(true);
+              await fetchAndSaveUserProfile(response.access_token);
+              updateAuthUIState();
               closeAuthModal();
-              loadDataFromGoogleDrive();
+
+              if (pendingCloudUpload) {
+                await uploadDataToGoogleDrive();
+                showToast("雲端已自動續約並完成同步");
+              } else {
+                await loadDataFromGoogleDrive();
+                if (!wasSilent) showToast("已連線 Google Drive 並啟用持續登入");
+              }
+            },
+            error_callback: (err) => {
+              const wasSilent = isSilentAuthAttempt;
+              isSilentAuthAttempt = false;
+              console.warn("GIS 視窗狀態:", err);
+              if (wasSilent && isUserRemembered()) {
+                armUserGestureReconnect();
+              } else if (!wasSilent && err && err.type === "popup_failed_to_open") {
+                showToast("瀏覽器封鎖了彈出視窗，請允許彈窗後再點一次");
+              }
             }
-          });
+          };
+
+          // 關鍵：傳入已記憶的帳號 email 作為 hint，跳過選擇帳號與重複驗證
+          if (rememberedUser && rememberedUser.email) {
+            clientConfig.hint = rememberedUser.email;
+          }
+
+          tokenClient = google.accounts.oauth2.initTokenClient(clientConfig);
         }
       } catch (err) {
         console.error(err);
       }
     }
 
-    function saveAndSignInGoogle(forceSwitchAccount = false) {
+    // 背景靜默無感續約（不跳任何同意視窗）
+    function attemptSilentTokenRefresh() {
+      if (!tokenClient || !isUserRemembered()) return;
+      isSilentAuthAttempt = true;
+      const reqOptions = { prompt: "none" };
+      if (rememberedUser && rememberedUser.email) {
+        reqOptions.hint = rememberedUser.email;
+      }
+      try {
+        tokenClient.requestAccessToken(reqOptions);
+      } catch (e) {
+        isSilentAuthAttempt = false;
+        armUserGestureReconnect();
+      }
+    }
+
+    // 若頁面剛載入時瀏覽器限制自動彈窗，則在使用者第一次點擊頁面任何位置時自動無感完成續約
+    function armUserGestureReconnect() {
+      if (gestureReconnectArmed || accessToken || !isUserRemembered()) return;
+      gestureReconnectArmed = true;
+
+      const onFirstUserGesture = () => {
+        gestureReconnectArmed = false;
+        document.removeEventListener("pointerdown", onFirstUserGesture, true);
+        if (!accessToken && isUserRemembered() && tokenClient) {
+          isSilentAuthAttempt = true;
+          const reqOptions = { prompt: "" };
+          if (rememberedUser && rememberedUser.email) {
+            reqOptions.hint = rememberedUser.email;
+          }
+          try {
+            tokenClient.requestAccessToken(reqOptions);
+          } catch (e) {
+            isSilentAuthAttempt = false;
+          }
+        }
+      };
+
+      document.addEventListener("pointerdown", onFirstUserGesture, { capture: true, once: true });
+    }
+
+    function saveAndSignInGoogle(forceSwitchAccount = false, silent = false) {
       const clientId = document.getElementById("clientIdInput").value.trim();
       if (!clientId) {
         showToast("請輸入有效的 Client ID");
@@ -2096,10 +2346,20 @@
       localStorage.setItem(CONFIG_KEY, JSON.stringify({ clientId }));
 
       if (window.google) {
+        if (forceSwitchAccount) {
+          rememberedUser = null;
+          localStorage.removeItem(USER_PROFILE_KEY);
+        }
         initGoogleTokenClient();
-        // 如果不是切換帳號，使用 prompt: "" 讓已經授權過的帳號直接秒登，不跳同意畫面
-        const promptMode = forceSwitchAccount ? "select_account" : "";
-        tokenClient.requestAccessToken({ prompt: promptMode });
+        isSilentAuthAttempt = silent;
+
+        const reqOptions = {
+          prompt: forceSwitchAccount ? "select_account" : (silent ? "none" : "")
+        };
+        if (!forceSwitchAccount && rememberedUser && rememberedUser.email) {
+          reqOptions.hint = rememberedUser.email;
+        }
+        tokenClient.requestAccessToken(reqOptions);
       } else {
         showToast("Google 登入元件載入中，請稍後再試");
       }
@@ -2109,23 +2369,26 @@
       if (accessToken && window.google) {
         google.accounts.oauth2.revoke(accessToken, () => {});
       }
+      clearTimeout(tokenRefreshTimer);
       accessToken = null;
       driveFileId = null;
+      rememberedUser = null;
+      gestureReconnectArmed = false;
       localStorage.removeItem(TOKEN_CACHE_KEY);
-      localStorage.removeItem("devotional_google_ever_connected");
-      updateAuthUIState(false);
+      localStorage.removeItem(USER_PROFILE_KEY);
+      localStorage.removeItem(EVER_CONNECTED_KEY);
+      updateAuthUIState();
       closeAuthModal();
-      showToast("已中斷雲端連線");
+      showToast("已登出並清除記憶帳號");
     }
 
-    // 處理 Token 過期時的無感自動續約
+    // 處理 Token 過期時的無感自動續約（保留記憶狀態，不顯示未連線）
     function handleUnauthorizedToken() {
       accessToken = null;
       localStorage.removeItem(TOKEN_CACHE_KEY);
-      updateAuthUIState(false);
-      if (tokenClient) {
-        tokenClient.requestAccessToken({ prompt: "" });
-      }
+      updateAuthUIState();
+      armUserGestureReconnect();
+      attemptSilentTokenRefresh();
     }
 
     async function loadDataFromGoogleDrive() {
@@ -2150,10 +2413,18 @@
             headers: { Authorization: `Bearer ${accessToken}` }
           });
           const cloudData = await contentResp.json();
+
+          // 若本地有比雲端更新的未同步修改，優先保留本地並推上雲端
+          if (pendingCloudUpload && appData.lastModified && (!cloudData.lastModified || appData.lastModified > cloudData.lastModified)) {
+            await uploadDataToGoogleDrive();
+            return;
+          }
+
           appData = Object.assign(appData, cloudData);
           if (!appData.readRecords) appData.readRecords = {};
           if (!appData.verseNotes) appData.verseNotes = {};
-          saveLocalData();
+          pendingCloudUpload = false;
+          saveLocalData(true);
           syncSelectPickers();
           renderHistoryList();
           renderBookmarksList('all');
@@ -2172,7 +2443,10 @@
     }
 
     async function uploadDataToGoogleDrive() {
-      if (!accessToken) return;
+      if (!accessToken) {
+        pendingCloudUpload = true;
+        return;
+      }
       try {
         const fileContent = JSON.stringify(appData);
         let res;
@@ -2204,6 +2478,7 @@
             return;
           }
         }
+        pendingCloudUpload = false;
         document.getElementById("syncText").innerText = "GOOGLE DRIVE SYNCED";
       } catch (err) {
         console.error("雲端上傳失敗", err);
@@ -2213,7 +2488,12 @@
 
     let cloudSyncTimer = null;
     function scheduleAutoCloudSync() {
-      if (!accessToken) return;
+      if (!accessToken) {
+        if (isUserRemembered()) {
+          armUserGestureReconnect();
+        }
+        return;
+      }
       clearTimeout(cloudSyncTimer);
       cloudSyncTimer = setTimeout(() => {
         uploadDataToGoogleDrive();
@@ -2222,10 +2502,9 @@
 
     function triggerManualSync() {
       if (!accessToken) {
-        // 如果之前連過，直接觸發一鍵快速連線
-        if (localStorage.getItem("devotional_google_ever_connected") === "true") {
-          showToast("正在重新連線雲端...");
-          saveAndSignInGoogle(false);
+        if (isUserRemembered()) {
+          showToast("正在無感續約並同步雲端...");
+          saveAndSignInGoogle(false, false);
         } else {
           openAuthModal();
         }
@@ -2233,6 +2512,49 @@
         uploadDataToGoogleDrive();
         showToast("已觸發雲端同步");
       }
+    }
+
+    /* ========================================================
+       9. 本地備份匯出與匯入 (額外雙重保障)
+       ======================================================== */
+    function exportLocalBackup() {
+      const blob = new Blob([JSON.stringify(appData, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `devotional_bible_backup_${getTodayDateString()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已匯出本地備份檔");
+    }
+
+    function importLocalBackup(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const imported = JSON.parse(e.target.result);
+          if (imported && typeof imported === "object") {
+            appData = Object.assign(appData, imported);
+            if (!appData.readRecords) appData.readRecords = {};
+            if (!appData.verseNotes) appData.verseNotes = {};
+            saveLocalData();
+            syncSelectPickers();
+            renderHistoryList();
+            renderBookmarksList('all');
+            updateAllProgressUI();
+            updateChapterReadBtnState();
+            loadBilingualChapter(appData.currentBookIndex, appData.currentChapter);
+            closeAuthModal();
+            showToast("備份還原成功");
+          }
+        } catch (err) {
+          showToast("備份檔案格式無效");
+        }
+      };
+      reader.readAsText(file);
+      event.target.value = "";
     }
   </script>
 </body>
