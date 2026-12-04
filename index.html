@@ -249,7 +249,7 @@
             <span class="text-zinc-400">中:</span>
             <select id="zhTranslationSelect" onchange="onZhTranslationChange()" class="bg-transparent font-bold text-black focus:outline-none cursor-pointer">
               <option value="CUV">和合本 (CUV)</option>
-              <option value="CNV">新譯本 (CNV)</option>
+              <option value="TCV">現代中文譯本 (TCV)</option>
             </select>
           </div>
 
@@ -716,6 +716,17 @@
       { id: 66, zh: "啟示錄", en: "Revelation", enShort: "Rev", chapters: 22, test: "nt", cat: "revelation" }
     ];
 
+    // 信望愛站 (FHL) 66 卷繁體書卷簡稱對照表 (用於抓取現代中文譯本 TCV)
+    const FHL_BOOK_CHINESES = [
+      "創", "出", "利", "民", "申", "書", "士", "得", "撒上", "撒下",
+      "王上", "王下", "代上", "代下", "拉", "尼", "斯", "伯", "詩", "箴",
+      "傳", "歌", "賽", "耶", "哀", "結", "但", "何", "珥", "摩",
+      "俄", "拿", "彌", "鴻", "哈", "番", "該", "亞", "瑪",
+      "太", "可", "路", "約", "徒", "羅", "林前", "林後", "加", "弗",
+      "腓", "西", "帖前", "帖後", "提前", "提後", "多", "門", "來", "雅",
+      "彼前", "彼後", "約一", "約二", "約三", "猶", "啟"
+    ];
+
     /* ========================================================
        聖經 66 卷全書卷主題大綱與章節分段小標題庫
        ======================================================== */
@@ -923,6 +934,14 @@
     // 譯本快取與請求序號防護
     const chapterCache = new Map();
     let currentLoadRequestId = 0;
+    let githubNcvFullBiblePromise = null;
+
+    // 信望愛站 (FHL) 66 卷中文書卷簡稱對照表
+    const FHL_CHINESES_ABBR = [
+      "",
+      "創","出","利","民","申","書","士","得","撒上","撒下","王上","王下","代上","代下","拉","尼","斯","伯","詩","箴","傳","歌","賽","耶","哀","結","但","何","珥","摩","俄","拿","彌","鴻","哈","番","該","亞","瑪",
+      "太","可","路","約","徒","羅","林前","林後","加","弗","腓","西","帖前","帖後","提前","提後","多","門","來","雅","彼前","彼後","約一","約二","約三","猶","啟"
+    ];
 
     // 簡體轉繁體轉換器初始化 (Taiwan/HK 標準繁體)
     let s2tConverter = null;
@@ -1058,7 +1077,10 @@
         localStorage.setItem(CONFIG_KEY, JSON.stringify({ clientId: DEFAULT_CLIENT_ID }));
       }
       document.getElementById("clientIdInput").value = activeClientId;
-      document.getElementById("zhTranslationSelect").value = appData.zhTranslation || "CUV";
+      if (appData.zhTranslation === "CNV") {
+        appData.zhTranslation = "TCV";
+      }
+      document.getElementById("zhTranslationSelect").value = appData.zhTranslation === "TCV" ? "TCV" : "CUV";
       document.getElementById("enTranslationSelect").value = appData.enTranslation || "KJV";
       setViewMode(appData.viewMode || "interlinear", false);
       setRandomScope(appData.randomScope || "all", false);
@@ -1455,6 +1477,38 @@
       }
     }
 
+    // 多線路並行競速抓取信望愛站《現代中文譯本 (TCV)》繁體經文
+    async function fetchFhlTcvChapter(bookIndex, chapter) {
+      const fhlAbbr = FHL_BOOK_CHINESES[bookIndex];
+      if (!fhlAbbr) return [];
+
+      const targetUrl = `https://bible.fhl.net/json/qb.php?chineses=${encodeURIComponent(fhlAbbr)}&chap=${chapter}&version=tcv&gb=0`;
+      const endpoints = [
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+        `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
+        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`,
+        targetUrl
+      ];
+
+      const fetchSingleEndpoint = async (endpointUrl) => {
+        const rawData = await fetchVersesWithTimeout(endpointUrl, 6500);
+        const data = typeof rawData === "string" ? JSON.parse(rawData) : rawData;
+        if (data && Array.isArray(data.record) && data.record.length > 0) {
+          return data.record.map(item => ({
+            verse: Number(item.sec),
+            text: toTraditionalChinese(cleanBibleText(item.bible_text))
+          }));
+        }
+        throw new Error("Invalid TCV payload");
+      };
+
+      try {
+        return await Promise.any(endpoints.map(ep => fetchSingleEndpoint(ep)));
+      } catch (e) {
+        return [];
+      }
+    }
+
     async function loadBilingualChapter(bookIndex, chapter) {
       const requestId = ++currentLoadRequestId;
       const book = BIBLE_BOOKS[bookIndex];
@@ -1479,7 +1533,7 @@
       const noteInput = document.getElementById("dayNoteInput");
       noteInput.value = appData.notes[`${bookIndex}-${chapter}`] || "";
 
-      const zhCode = appData.zhTranslation === "CNV" ? "CNV" : "CUV";
+      const zhCode = appData.zhTranslation === "TCV" ? "TCV" : "CUV";
       const enCode = appData.enTranslation === "NLV" ? "NLV" : "KJV";
       const bookId = book.id;
 
@@ -1535,19 +1589,27 @@
           return chapterCache.get(zhCacheKey);
         }
 
-        const bollsTargets = zhCode === "CNV" ? ["CNV", "CUV"] : ["CUV"];
+        // 若選擇現代中文譯本 (TCV)，優先透過信望愛站多代理並行線路抓取
+        if (zhCode === "TCV") {
+          const tcvVerses = await fetchFhlTcvChapter(bookIndex, chapter);
+          if (tcvVerses.length > 0) {
+            chapterCache.set(zhCacheKey, tcvVerses);
+            return tcvVerses;
+          }
+          showToast("現代中文譯本線路暫時無回應，已自動切換為新標點和合本");
+        }
+
+        // 和合本主線路：優先嘗試新標點和合本 (CUNP)，再退回傳統和合本 (CUV)
+        const bollsTargets = ["CUNP", "CUV"];
         for (const code of bollsTargets) {
           try {
             const data = await fetchVersesWithTimeout(`https://bolls.life/get-chapter/${code}/${bookId}/${chapter}/`);
             if (Array.isArray(data) && data.length > 0) {
-              if (zhCode === "CNV" && code !== "CNV") {
-                showToast("新譯本 API 暫時無法連線，已自動切換為和合本");
-              }
               const parsed = data.map(item => ({
                 verse: item.verse,
                 text: toTraditionalChinese(cleanBibleText(item.text))
               }));
-              if (code === zhCode) {
+              if (zhCode === "CUV") {
                 chapterCache.set(zhCacheKey, parsed);
               }
               return parsed;
@@ -1558,7 +1620,6 @@
         try {
           const dataGetBible = await fetchVersesWithTimeout(`https://api.getbible.net/v2/cus/${bookId}/${chapter}.json`);
           if (dataGetBible && Array.isArray(dataGetBible.verses) && dataGetBible.verses.length > 0) {
-            if (zhCode === "CNV") showToast("已透過備援線路載入繁體中文經文");
             const parsed = dataGetBible.verses.map(v => ({
               verse: v.verse,
               text: toTraditionalChinese(cleanBibleText(v.text))
@@ -1603,8 +1664,11 @@
       const maxVerseCount = Math.max(zhMap.size, enMap.size);
       if (maxVerseCount === 0) {
         document.getElementById("scriptureTextContainer").innerHTML = `
-          <div class="py-12 text-xs font-mono-swiss text-zinc-500 uppercase">
-            [API TEMPORARILY OFFLINE. PLEASE RETRY OR SWITCH CHAPTERS.]
+          <div class="py-12 text-xs font-mono-swiss text-zinc-500 uppercase space-y-3 text-center">
+            <div>[API TEMPORARILY OFFLINE. PLEASE RETRY OR SWITCH CHAPTERS.]</div>
+            <button onclick="loadBilingualChapter(${bookIndex}, ${chapter})" class="px-4 py-2 bg-black text-white hover:bg-zinc-800 transition">
+              RETRY CONNECTION
+            </button>
           </div>
         `;
         return;
@@ -1641,9 +1705,9 @@
         const wrapper = document.createElement("div");
         wrapper.className = "w-full space-y-1";
 
-        const zhHeaderLabel = appData.zhTranslation === "CNV"
-          ? "(TRADITIONAL CHINESE · 聖經新譯本)"
-          : "(TRADITIONAL CHINESE · 新標點和合本)";
+        const zhHeaderLabel = appData.zhTranslation === "TCV"
+          ? "(TRADITIONAL CHINESE · 現代中文譯本 TCV)"
+          : "(TRADITIONAL CHINESE · 新標點和合本 CUV)";
 
         const headerRow = document.createElement("div");
         headerRow.className = "grid grid-cols-1 md:grid-cols-2 gap-x-8 lg:gap-x-12 pb-4 select-none text-[11px] font-mono-swiss text-zinc-400 uppercase tracking-widest";
